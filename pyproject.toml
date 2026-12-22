@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chapter-paste"
+version = "1.0.0"
+description = "Cross-platform floating clipboard helper that advances through manuscript chapters after Ctrl+V."
+readme = "README.md"
+license = { text = "AGPL-3.0-only" }
+requires-python = ">=3.8"
+authors = [{ name = "teacherJ-1" }]
+keywords = ["clipboard", "windows", "novel", "writer", "tkinter", "productivity", "batch-publish"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: GNU Affero General Public License v3",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+]
+
+[project.scripts]
+chapter-paste = "chapter_paste.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["chapter_paste*"]

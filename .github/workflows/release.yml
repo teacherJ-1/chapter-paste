@@ -1,0 +1,50 @@
+name: Release Windows EXE
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run unit tests
+        run: python -B -m unittest discover -s tests -v
+      - name: Install pinned PyInstaller
+        run: python -m pip install pyinstaller==6.11.1
+      - name: Build single-file GUI
+        run: pyinstaller --noconfirm --onefile --windowed --name ChapterPaste chapter_paste.py
+      - name: Smoke test executable
+        run: dist\ChapterPaste.exe --version
+      - name: Create SHA-256 file
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -LiteralPath 'dist/ChapterPaste.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText('dist/SHA256SUMS.txt', "$hash  ChapterPaste.exe`n", [System.Text.UTF8Encoding]::new($false))
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChapterPaste-windows
+          path: |
+            dist/ChapterPaste.exe
+            dist/SHA256SUMS.txt
+      - name: Create or update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        shell: pwsh
+        run: |
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG dist/ChapterPaste.exe dist/SHA256SUMS.txt --generate-notes
+          } else {
+            gh release upload $env:TAG dist/ChapterPaste.exe dist/SHA256SUMS.txt --clobber
+          }

@@ -1,0 +1,25 @@
+name: Bug Report
+description: Report a chapter parsing, clipboard, or UI issue in ChapterPaste
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: env
+    attributes:
+      label: OS & Python / EXE Version
+      placeholder: e.g. Windows 11, ChapterPaste.exe v1.0.0 or Python 3.12
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction Steps & Sample Heading Format
+      description: Share sample chapter filenames or heading lines (without private manuscript text).
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Expected vs. Actual Behavior
+    validations:
+      required: true
