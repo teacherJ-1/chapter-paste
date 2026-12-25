@@ -16,35 +16,39 @@
 
 </div>
 
-ChapterPaste loads a folder of chapter files or splits a merged `.txt` or `.md` manuscript. It copies the next chapter number, title, heading, or body to the clipboard so you can paste it into a publishing editor. On Windows, global F7, F8, and F9 hotkeys navigate the queue and control automatic advance after Ctrl+V.
+ChapterPaste loads a folder of chapter files or splits a merged `.txt` or `.md` manuscript. It stages the next chapter number, title, heading, or body on the clipboard so you can paste it into a publishing editor. On Windows, global F7, F8, and F9 hotkeys navigate the queue and control automatic advance after `Ctrl+V` (while respecting external clipboard changes, `Ctrl+Shift+V`, and an optional target-window lock).
 
-The application uses the Python standard library and tkinter. It supports Python 3.8 or later on Windows, macOS, and Linux. Windows clipboard integration uses the built-in `ctypes` module.
+The application uses only the Python standard library and tkinter. It supports Python 3.8 or later on Windows, macOS, and Linux. Windows clipboard and hotkey integration uses the built-in `ctypes` module.
 
 ## Workflow
 
 ![ChapterPaste Workflow](assets/workflow-sketch.jpg)
 
-1. Open a folder of chapter files or a single merged `.txt` / `.md` manuscript and select the chapter range.
-2. Pick your queue mode (`3step`, `title+body`, or `heading+body`) so each segment is staged in order.
-3. Paste into the publishing editor with `Ctrl+V` — on Windows, auto-advance queues the next segment on key release while `F7`, `F8`, and `F9` navigate or pause at any time.
+1. Open a folder of chapter files or a single merged `.txt` / `.md` manuscript, and optionally set a start/end chapter range or paste delay directly in the UI.
+2. Pick your queue mode (`3step`, `2step`, or `2step_full`) and click **Copy** to stage the current segment (startup auto-load restores position without overwriting your clipboard).
+3. Paste into the publishing editor with `Ctrl+V` (`Cmd+V` on macOS). On Windows, auto-advance queues the next segment on key release, skips Windows Clipboard History (`Win+V`) / Cloud Clipboard pollution, and pauses automatically if another app changes the clipboard.
 
 ## Features
 
-- Parse English and Chinese chapter names, numbered files, prologues, and merged manuscripts.
-- Read UTF-8, UTF-8 with BOM, UTF-16 BOM, and GB18030 files.
-- Choose a three step queue, title and body queue, or full heading and body queue.
-- Save progress, language, and theme preferences locally.
-- Use light and dark themes with English and Simplified Chinese interface text.
+- Parse English and Chinese chapters (Arabic, Chinese numerals like `第一百零三章`, Roman numerals like `Chapter IV`, decimal chapters like `001.5_番外.txt`, prologues, epilogues, interludes, and merged Markdown with YAML frontmatter and fenced code blocks).
+- Preserve original unit labels (`卷`, `回`, `Episode`, `Part`) in full headings and strip duplicate first-line headings even when filenames omit punctuation.
+- Read UTF-32 BOM, UTF-16 BOM, UTF-8 / UTF-8 BOM, Windows-1252, and GB18030 files cleanly.
+- Exclude staged items from Windows Clipboard History, Cloud Clipboard, and clipboard monitors, guard auto-advance with `GetClipboardSequenceNumber`, and optionally lock auto-advance to a single target window.
+- Save per-source progress, completion state, language, and theme preferences atomically.
+- Inspect parsed chapters from the terminal with `--list` / `--dry-run` without opening Tkinter.
 
 ## Run
 
 ```console
 python chapter_paste.py
 python chapter_paste.py examples/sample_chapters --start 1 --end 3 --mode 3step
+python -m chapter_paste --list examples/sample_book.txt
 python -m chapter_paste --help
 ```
 
-Use the Windows launcher with an optional source path.
+When installed as a package, `chapter-paste` launches the GUI entrypoint (without a console window on Windows) and `chapter-paste-cli` provides console output for `--list` and `--version`.
+
+Use the Windows launcher with an optional source path:
 
 ```console
 start_windows.bat examples/sample_chapters
@@ -58,20 +62,24 @@ Run the standard library test suite with `python -B -m unittest discover -s test
 chapter-paste/
 ├── chapter_paste/
 │   ├── app.py          Tkinter interface and queue lifecycle
-│   ├── cli.py          Command line parsing and lazy GUI startup
-│   ├── clipboard.py    Clipboard and key state access
+│   ├── cli.py          Command line parsing, --list, and lazy GUI startup
+│   ├── clipboard.py    Clipboard history exclusion, sequence, and Win32 queries
 │   ├── constants.py    Shared delays, display limits, and virtual keys
+│   ├── guards.py       Clipboard ownership, window lock, and jump helpers
+│   ├── headings.py     Filename/heading detection, frontmatter, and fence guards
 │   ├── hotkeys.py      Automatic advance state machine
 │   ├── i18n.py         English and Chinese text and themes
-│   ├── parser.py       Chapter parsing and queue construction
-│   └── state.py        Atomic local progress persistence
+│   ├── numerals.py     Chinese/Roman numeral parsing and encoding detection
+│   ├── parser.py       Chapter models, directory/file loaders, and queue builder
+│   ├── state.py        Atomic local progress persistence
+│   └── ui.py           Tkinter layout and rendering helpers
 ├── tests/              Standard library unit tests
 ├── examples/           Sample chapter files and manuscript
 ├── assets/             Project artwork and screenshots
 ├── .github/workflows/  CI and Windows release workflows
 ├── chapter_paste.py    Compatibility script entry point
 ├── start_windows.bat   Windows launcher
-├── pyproject.toml      Package metadata and console script
+├── pyproject.toml      Package metadata and GUI/CLI scripts
 └── LICENSE             AGPL-3.0-only source license
 ```
 

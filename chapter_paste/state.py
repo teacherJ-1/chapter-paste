@@ -4,8 +4,10 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 from typing import Any, Dict, Optional, Sequence
 
+from .constants import STATE_REPLACE_RETRIES, STATE_REPLACE_RETRY_DELAY_SEC
 from .i18n import DEFAULT_LANG, DEFAULT_THEME, LANG_EN, LANG_ZH, THEME_DARK, THEME_LIGHT
 
 
@@ -24,6 +26,18 @@ def _source_key(source_path: str, mode: str, start_ch: Optional[int] = None, end
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
 
 
+def _replace_with_retry(src: str, dst: str) -> None:
+    """Replace dst atomically, retrying transient Windows sharing/AV locks."""
+    for attempt in range(STATE_REPLACE_RETRIES):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt + 1 >= STATE_REPLACE_RETRIES:
+                raise
+            time.sleep(STATE_REPLACE_RETRY_DELAY_SEC * (attempt + 1))
+
+
 class ProgressStore:
     """Read and write preferences with atomic replacement and merge-on-save."""
 
@@ -32,7 +46,10 @@ class ProgressStore:
         self._data: Dict[str, Any] = self._load_all()
 
     def _defaults(self) -> Dict[str, Any]:
-        return {"last_source": "", "last_mode": "3step", "last_lang": DEFAULT_LANG, "last_theme": DEFAULT_THEME, "books": {}}
+        return {
+            "last_source": "", "last_mode": "3step",
+            "last_lang": DEFAULT_LANG, "last_theme": DEFAULT_THEME, "books": {},
+        }
 
     def _load_all(self) -> Dict[str, Any]:
         data = self._defaults()
@@ -70,7 +87,7 @@ class ProgressStore:
                 json.dump(existing, stream, ensure_ascii=False, indent=2)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temp_path, self.state_file)
+            _replace_with_retry(temp_path, self.state_file)
             self._data = existing
         except Exception:
             if temp_path:
@@ -96,13 +113,24 @@ class ProgressStore:
     def last_theme(self) -> str:
         return self._data["last_theme"]
 
-    def save_preferences(self, lang: Optional[str] = None, theme: Optional[str] = None) -> None:
-        changes = {}
+    def save_preferences(self, lang: Optional[str] = None, theme: Optional[str] = None, mode: Optional[str] = None) -> None:
+        changes: Dict[str, Any] = {}
         if lang in (LANG_EN, LANG_ZH):
             changes["last_lang"] = lang
         if theme in (THEME_LIGHT, THEME_DARK):
             changes["last_theme"] = theme
-        self._flush(**changes)
+        if mode in ("3step", "2step", "2step_full"):
+            changes["last_mode"] = mode
+        if changes:
+            self._flush(**changes)
+
+    def has_entry(self, source_path: str, mode: str, start_ch: Optional[int] = None, end_ch: Optional[int] = None) -> bool:
+        entry = self._data["books"].get(_source_key(source_path, mode, start_ch, end_ch))
+        return isinstance(entry, dict) and type(entry.get("idx")) is int
+
+    def is_done(self, source_path: str, mode: str, start_ch: Optional[int] = None, end_ch: Optional[int] = None) -> bool:
+        entry = self._data["books"].get(_source_key(source_path, mode, start_ch, end_ch))
+        return isinstance(entry, dict) and entry.get("done") is True
 
     def get_index(
         self, source_path: str, mode: str, queue_len: int, start_ch: Optional[int] = None,
@@ -117,24 +145,50 @@ class ProgressStore:
         limit = queue_len if queue is None else min(queue_len, len(queue))
         valid = 0 <= index < limit
         chapter, step = entry.get("chapter"), entry.get("step_index")
+        saved_title = entry.get("title") if isinstance(entry.get("title"), str) else None
         if queue is None or type(chapter) is not int or type(step) is not int:
             return index if valid else 0
         if valid and (queue[index].chapter, queue[index].step_index) == (chapter, step):
-            return index
-        first = None
+            if saved_title is None or queue[index].title == saved_title:
+                return index
+
+        # Prefer exact (chapter, step, title) match so multi-volume duplicate chapter
+        # numbers align to the same volume after earlier chapters are inserted/removed.
+        exact_title_step: Optional[int] = None
+        exact_title_first: Optional[int] = None
+        ch_step: Optional[int] = None
+        ch_first: Optional[int] = None
+        best_dist = float("inf")
         for candidate in range(limit):
             item = queue[candidate]
-            if item.chapter == chapter:
+            if item.chapter != chapter:
+                continue
+            dist = abs(candidate - index)
+            if saved_title is not None and item.title == saved_title:
                 if item.step_index == step:
-                    return candidate
-                if first is None and item.step_index == 1:
-                    first = candidate
-        return first or 0
+                    if exact_title_step is None or dist < abs(exact_title_step - index):
+                        exact_title_step = candidate
+                elif item.step_index == 1 and exact_title_first is None:
+                    exact_title_first = candidate
+            if item.step_index == step and dist < best_dist:
+                best_dist = dist
+                ch_step = candidate
+            if ch_first is None and item.step_index == 1:
+                ch_first = candidate
+
+        for resolved in (exact_title_step, exact_title_first, ch_step, ch_first):
+            if resolved is not None:
+                return resolved
+        return 0
 
     def save(
         self, source_path: str, mode: str, idx: int, chapter: int, start_ch: Optional[int] = None,
-        end_ch: Optional[int] = None, step_index: int = 1,
+        end_ch: Optional[int] = None, step_index: int = 1, done: bool = False, title: Optional[str] = None,
     ) -> None:
         key = _source_key(source_path, mode, start_ch, end_ch)
-        entry = {"idx": idx, "chapter": chapter, "mode": mode, "step_index": step_index}
+        entry: Dict[str, Any] = {
+            "idx": idx, "chapter": chapter, "mode": mode, "step_index": step_index, "done": bool(done),
+        }
+        if title is not None:
+            entry["title"] = title
         self._flush({key: entry}, last_source=os.path.abspath(source_path), last_mode=mode)

@@ -24,7 +24,9 @@ jobs:
         run: python -m pip install --upgrade "setuptools>=61" wheel
       - name: Install package without dependencies
         run: python -m pip install --no-build-isolation --no-deps .
-      - name: Verify CLI version
-        run: chapter-paste --version
+      - name: Verify CLI version and --list
+        run: |
+          chapter-paste-cli --version
+          chapter-paste-cli --list examples/sample_book.txt
       - name: Run unit tests
         run: python -B -m unittest discover -s tests -v

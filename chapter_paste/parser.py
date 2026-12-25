@@ -1,38 +1,21 @@
-"""Chapter filename and manuscript parsing with stable public APIs."""
+"""Chapter models, directory/file loading, and paste queue construction."""
 
 from dataclasses import dataclass
 import os
 import re
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Tuple
 
-from .constants import MAX_HEADING_LENGTH
+from .headings import (
+    CJK_UNIT_CHARS, ParsedHeading, find_heading_markers,
+    parse_filename_meta, parse_heading_meta, titles_loosely_match,
+)
+from .numerals import read_text_auto
 
 SUPPORTED_EXTS = {".txt", ".md"}
 MODE_3STEP = "3step"
 MODE_2STEP = "2step"
 MODE_2STEP_FULLTITLE = "2step_full"
 _CJK_RE = re.compile(r"[\u3400-\u9fff]")
-_PREFIX_RE = re.compile(
-    r"^(chapter|ch|episode|ep|part|section|sec)\.?\s*(\d+)\s*(?:[-_:：·—–]+\s*|\s+)?(.*)$",
-    re.IGNORECASE,
-)
-_NUMERIC_RE = re.compile(r"^(\d+)\s*[-_.\s:：·—–]+\s*(.*)$")
-_CJK_FILE_RE = re.compile(r"^第\s*(\d+)\s*[章节回話话節卷]\s*(?:[-_:：·—–]+\s*)?(.*)$")
-_DATE_RE = re.compile(r"^(?:\d{4}[-_.]\d{1,2}[-_.]\d{1,2}\b|\d{8}\b)")
-_PROLOGUE_RE = re.compile(r"^(?:prologue|序章|楔子)(?:$|[-_：:·—–\s])", re.IGNORECASE)
-_HEADING_RE = re.compile(
-    r"^(?:#{1,6}\s*)?(?:prologue|序章|楔子)(?:[-_:：·—–\s]+(.*))?$", re.IGNORECASE
-)
-_CJK_HEADING_RE = re.compile(r"^(?:#{1,6}\s*)?第\s*(\d+)\s*[章节回話话節卷](?:\s*[-_:：·—–]?\s*(.*))?$")
-_EN_HEADING_RE = re.compile(
-    r"^(?:#{1,6}\s*)?(chapter|ch|episode|ep|part|section|sec)\.?\s*(\d+)"
-    r"(?:\s*[-_:：·—–]\s*(.*)|\s+(.*))?$", re.IGNORECASE
-)
-_BODY_START_WORDS = {
-    "of", "is", "was", "were", "are", "will", "would", "can", "could", "may",
-    "might", "has", "had", "have", "states", "shows", "explains", "describes",
-    "in", "on", "at", "to", "for", "with", "from", "that", "which", "and", "or", "but",
-}
 
 
 class ChapterParseError(ValueError):
@@ -61,17 +44,35 @@ class Chapter:
     title: str
     body: str
     source_name: str = ""
+    unit_label: str = ""
+    sub_number: Optional[str] = None
+    is_special: bool = False
+
+    @property
+    def display_number(self) -> str:
+        return f"{self.number}.{self.sub_number}" if self.sub_number is not None else str(self.number)
 
     @property
     def full_title(self) -> str:
-        chinese = _is_cjk_chapter(self.title, self.source_name)
+        chinese = _is_cjk_chapter(self.unit_label + self.title, self.source_name)
+        if self.is_special:
+            label = self.unit_label or ("序章" if chinese else "Prologue")
+            if not self.title or self.title.casefold() == label.casefold():
+                return label
+            return f"{label} {self.title}" if chinese else f"{label}: {self.title}"
         if self.number == 0:
-            default = "序章" if chinese else "Prologue"
+            default = self.unit_label or ("序章" if chinese else "Prologue")
             if not self.title or self.title.casefold() in {"序章", "楔子", "prologue"}:
                 return default
             return f"{default} {self.title}" if chinese else f"{default}: {self.title}"
-        default = f"第{self.number}章" if chinese else f"Chapter {self.number}"
-        if not self.title or self.title == default or self.title.casefold() == f"chapter {self.number}".casefold():
+        num_str = self.display_number
+        if self.unit_label:
+            default = f"第{num_str}{self.unit_label}" if self.unit_label in CJK_UNIT_CHARS else f"{self.unit_label} {num_str}"
+        else:
+            default = f"第{num_str}章" if chinese else f"Chapter {num_str}"
+        if not self.title or self.title.casefold() == default.casefold():
+            return default
+        if not self.unit_label and self.title.casefold() == f"chapter {num_str}".casefold():
             return default
         return f"{default} {self.title}" if chinese else f"{default}: {self.title}"
 
@@ -80,16 +81,22 @@ class Chapter:
 class QueueItem:
     chapter: int
     title: str
-    step_label: str
     step_index: int
     step_total: int
     value: str
     step_key: str = ""
     char_count: int = 0
+    display_number: str = ""
 
 
 def _is_cjk_chapter(title: str, source_name: str) -> bool:
     return bool(_CJK_RE.search((title or "") + (source_name or "")))
+
+
+def _sub_sort_key(sub_number: Optional[str]) -> Tuple[int, float, str]:
+    if sub_number is None:
+        return (0, 0.0, "")
+    return (1, float(f"0.{sub_number}"), sub_number)
 
 
 def _trim_chapter_body(text: str) -> str:
@@ -100,49 +107,18 @@ def _trim_chapter_body(text: str) -> str:
     return "\n".join(lines[start:end + 1]) if start <= end else ""
 
 
-def _default_chapter_title(number: int, source_hint: str) -> str:
+def _default_chapter_title(
+    number: int, source_hint: str, unit_label: str = "",
+    sub_number: Optional[str] = None, is_special: bool = False,
+) -> str:
+    if is_special and unit_label:
+        return unit_label
     if number == 0:
-        return "序章" if _CJK_RE.search(source_hint) else "Prologue"
-    return f"第{number}章" if _CJK_RE.search(source_hint) else f"Chapter {number}"
-
-
-def read_text_auto(path: str) -> str:
-    """Read UTF-16 BOM, UTF-8, or GB18030 text and remove NUL bytes."""
-    with open(path, "rb") as stream:
-        prefix = stream.read(4)
-        raw = prefix + stream.read()
-    if prefix.startswith((b"\xff\xfe", b"\xfe\xff")):
-        text = raw.decode("utf-16", errors="replace")
-    else:
-        for encoding in ("utf-8-sig", "gb18030"):
-            try:
-                text = raw.decode(encoding)
-                break
-            except UnicodeDecodeError:
-                continue
-        else:
-            text = raw.decode("utf-8", errors="replace")
-    return text.replace("\x00", "")
-
-
-def _parse_filename_stem(stem: str) -> Optional[Tuple[int, str]]:
-    if _DATE_RE.match(stem):
-        return None
-    if _PROLOGUE_RE.match(stem):
-        match = re.match(r"^(?:prologue|序章|楔子)(?:\s*[-_：:·—–]\s*|\s+)?(.*)$", stem, re.IGNORECASE)
-        return 0, (match.group(1) or "").strip()
-    match = _CJK_FILE_RE.match(stem)
-    if match:
-        return int(match.group(1)), (match.group(2) or "").strip()
-    match = _PREFIX_RE.match(stem)
-    if match:
-        return int(match.group(2)), (match.group(3) or "").strip()
-    match = _NUMERIC_RE.match(stem)
-    if match and not _DATE_RE.match(stem):
-        return int(match.group(1)), (match.group(2) or "").strip()
-    if stem.isdecimal():
-        return int(stem), ""
-    return None
+        return unit_label or ("序章" if _CJK_RE.search(source_hint) else "Prologue")
+    num_str = f"{number}.{sub_number}" if sub_number is not None else str(number)
+    if unit_label:
+        return f"第{num_str}{unit_label}" if unit_label in CJK_UNIT_CHARS else f"{unit_label} {num_str}"
+    return f"第{num_str}章" if _CJK_RE.search(source_hint) else f"Chapter {num_str}"
 
 
 def parse_chapter_filename(filename: str) -> Optional[Tuple[int, str]]:
@@ -150,69 +126,73 @@ def parse_chapter_filename(filename: str) -> Optional[Tuple[int, str]]:
     stem, ext = os.path.splitext(os.path.basename(filename))
     if ext.lower() not in SUPPORTED_EXTS:
         return None
-    return _parse_filename_stem(stem.strip())
-
-
-def _parse_heading(line: str) -> Optional[Tuple[int, str]]:
-    if len(line) > MAX_HEADING_LENGTH:
+    meta = parse_filename_meta(stem.strip())
+    if meta is None:
         return None
-    match = _HEADING_RE.match(line)
-    if match:
-        return 0, (match.group(1) or "").strip()
-    match = _CJK_HEADING_RE.match(line)
-    if match and line.endswith(("。", "！", "？", ".", "!", "?")) and not line.startswith("#"):
-        return None
-    if match:
-        return int(match.group(1)), (match.group(2) or "").strip()
-    match = _EN_HEADING_RE.match(line)
-    if not match:
-        return None
-    title = (match.group(3) or match.group(4) or "").strip()
-    if not line.lstrip().startswith("#") and match.group(3) is None and match.group(4):
-        first = match.group(4).split(None, 1)[0].strip(".,;:!?()[]{}\"'").casefold()
-        if first in _BODY_START_WORDS or line.rstrip().endswith((".", "?", "!")):
-            return None
-    return int(match.group(2)), title
-
-
-def _heading_markers(lines: Sequence[str]) -> List[Tuple[int, int, str]]:
-    markers: List[Tuple[int, int, str]] = []
-    for index, line in enumerate(lines):
-        stripped = line.strip()
-        if not stripped or len(stripped) > MAX_HEADING_LENGTH:
-            continue
-        parsed = _parse_heading(stripped)
-        if parsed is not None:
-            markers.append((index, parsed[0], parsed[1]))
-    return markers
+    return (meta.number if meta.number is not None else 0), meta.title
 
 
 def load_chapters_from_dir(directory: str) -> List[Chapter]:
     """Load every chapter file, preserving files that share a chapter number."""
     if not os.path.isdir(directory):
         raise ChapterPathNotFoundError("err_dir_not_found", {"path": directory}, f"Directory not found: {directory}")
-    chapters: List[Chapter] = []
+    pending: List[Tuple[ParsedHeading, str, str]] = []
     for entry in os.listdir(directory):
         full_path = os.path.join(directory, entry)
         if not os.path.isfile(full_path):
             continue
-        parsed = parse_chapter_filename(entry)
-        if parsed is None:
+        stem, ext = os.path.splitext(entry)
+        if ext.lower() not in SUPPORTED_EXTS:
             continue
-        number, title = parsed
+        meta = parse_filename_meta(stem.strip())
+        if meta is None:
+            continue
         body = _trim_chapter_body(read_text_auto(full_path))
         first, _, rest = body.partition("\n")
-        heading = _parse_heading(first.strip())
-        if heading and heading[0] == number and (not title or heading[1] in ("", title)):
-            title = title or heading[1]
-            body = _trim_chapter_body(rest)
+        heading = parse_heading_meta(first.strip())
+        title, unit_label = meta.title, meta.unit_label
+        if heading is not None:
+            same_identity = (
+                (meta.section_kind and heading.section_kind == meta.section_kind)
+                or (meta.number is not None and heading.number == meta.number and heading.sub_number == meta.sub_number)
+            )
+            if same_identity and titles_loosely_match(title, heading.title):
+                if heading.title:
+                    title = heading.title
+                if not unit_label and heading.unit_label:
+                    unit_label = heading.unit_label
+                body = _trim_chapter_body(rest)
         if not body.strip():
             continue
-        title = title or _default_chapter_title(number, entry + body[:40])
-        chapters.append(Chapter(number, title, body, entry))
-    chapters.sort(key=lambda chapter: (chapter.number, chapter.source_name.casefold()))
-    if not chapters:
+        pending.append((ParsedHeading(meta.number, title, unit_label, meta.sub_number, meta.section_kind), body, entry))
+
+    if not pending:
         raise ChapterParseError("err_no_chapter_files", {"path": directory}, "No chapter files found in directory.")
+
+    max_num = max((meta.number for meta, _, _ in pending if meta.number is not None and meta.number > 0), default=0)
+
+    def _dir_sort_key(item: Tuple[ParsedHeading, str, str]) -> Tuple[int, int, Tuple[int, float, str], str]:
+        meta, _, entry = item
+        if meta.section_kind == "prologue":
+            return (0, 0, (0, 0.0, ""), entry.casefold())
+        if meta.section_kind == "epilogue":
+            return (2, 0, (0, 0.0, ""), entry.casefold())
+        if meta.section_kind == "extra":
+            return (3, 0, (0, 0.0, ""), entry.casefold())
+        return (1, meta.number or 0, _sub_sort_key(meta.sub_number), entry.casefold())
+
+    pending.sort(key=_dir_sort_key)
+    chapters: List[Chapter] = []
+    trailing_num = max_num
+    for meta, body, entry in pending:
+        is_special = bool(meta.section_kind)
+        if meta.number is not None:
+            number = meta.number
+        else:
+            trailing_num += 1
+            number = trailing_num
+        title = meta.title or _default_chapter_title(number, entry + body[:40], meta.unit_label, meta.sub_number, is_special)
+        chapters.append(Chapter(number, title, body, entry, meta.unit_label, meta.sub_number, is_special))
     return chapters
 
 
@@ -222,17 +202,29 @@ def load_chapters_from_file(filepath: str) -> List[Chapter]:
         raise ChapterPathNotFoundError("err_file_not_found", {"path": filepath}, f"File not found: {filepath}")
     content = read_text_auto(filepath).replace("\r\n", "\n").replace("\r", "\n")
     lines = content.split("\n")
-    markers = _heading_markers(lines)
+    markers = find_heading_markers(lines)
     if not markers:
         raise ChapterParseError("err_no_headings", {"path": filepath}, "No chapter headings detected.")
     chapters: List[Chapter] = []
     base = os.path.basename(filepath)
-    for marker_index, (line_index, number, title) in enumerate(markers):
+    last_number = 0
+    for marker_index, (line_index, meta) in enumerate(markers):
         end = markers[marker_index + 1][0] if marker_index + 1 < len(markers) else len(lines)
         body = _trim_chapter_body("\n".join(lines[line_index + 1:end]))
         if not body.strip():
             continue
-        chapters.append(Chapter(number, title or _default_chapter_title(number, lines[line_index]), body, base))
+        is_special = bool(meta.section_kind)
+        if meta.number is not None:
+            number = meta.number
+            if number > 0:
+                last_number = number
+        elif meta.section_kind == "extra" and marker_index + 1 < len(markers):
+            number = last_number
+        else:
+            last_number += 1
+            number = last_number
+        title = meta.title or _default_chapter_title(number, lines[line_index], meta.unit_label, meta.sub_number, is_special)
+        chapters.append(Chapter(number, title, body, base, meta.unit_label, meta.sub_number, is_special))
     if not chapters:
         raise ChapterParseError("err_empty_bodies", {"path": filepath}, "Chapter headings were detected, but all bodies are empty.")
     return chapters
@@ -254,21 +246,28 @@ def build_queue(
     """Build a paste queue for the selected range and mode."""
     if mode not in (MODE_3STEP, MODE_2STEP, MODE_2STEP_FULLTITLE):
         raise ChapterParseError("err_unsupported_mode", {"mode": mode}, f"Unsupported paste mode: {mode}")
-    filtered = [chapter for chapter in chapters if (start_ch is None or chapter.number >= start_ch) and (end_ch is None or chapter.number <= end_ch)]
+    filtered = [
+        chapter for chapter in chapters
+        if (start_ch is None or chapter.number >= start_ch) and (end_ch is None or chapter.number <= end_ch)
+    ]
     if not filtered:
         raise ChapterParseError("err_no_range_match", {"start": start_ch, "end": end_ch}, "No chapters match the selected chapter range.")
     queue: List[QueueItem] = []
     for chapter in filtered:
         if mode == MODE_3STEP:
-            values = (("step_num", str(chapter.number)), ("step_title", chapter.title), ("step_body", chapter.body))
+            values = (("step_num", chapter.display_number), ("step_title", chapter.title), ("step_body", chapter.body))
         elif mode == MODE_2STEP:
             values = (("step_title", chapter.title), ("step_body", chapter.body))
         else:
             values = (("step_full", chapter.full_title), ("step_body", chapter.body))
         total = len(values)
-        labels = {"step_num": "章号", "step_title": "标题", "step_full": "完整章名", "step_body": "正文"}
         for step_index, (key, value) in enumerate(values, 1):
-            queue.append(QueueItem(chapter.number, chapter.title, labels[key], step_index, total, value, key, count_non_whitespace(value)))
+            queue.append(
+                QueueItem(
+                    chapter.number, chapter.title, step_index, total, value,
+                    key, count_non_whitespace(value), chapter.display_number,
+                )
+            )
     return queue
 
 
