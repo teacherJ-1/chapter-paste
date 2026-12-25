@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chapter-paste"
-dynamic = ["version"]
+version = "1.0.0"
 description = "Cross-platform floating clipboard helper that advances through manuscript chapters after Ctrl+V."
 readme = "README.md"
 license = { text = "AGPL-3.0-only" }
@@ -24,9 +24,6 @@ chapter-paste-cli = "chapter_paste.cli:main"
 
 [project.gui-scripts]
 chapter-paste = "chapter_paste.cli:main"
-
-[tool.setuptools.dynamic]
-version = { attr = "chapter_paste.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["chapter_paste*"]

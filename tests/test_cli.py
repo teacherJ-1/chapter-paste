@@ -56,6 +56,15 @@ class TestCli(unittest.TestCase):
         self.assertEqual(caught.exception.code, 1)
         self.assertIn("Error:", err.getvalue())
 
+    def test_pyproject_version_matches_package_version(self):
+        pyproject = os.path.join(os.path.dirname(os.path.dirname(__file__)), "pyproject.toml")
+        with open(pyproject, encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip().startswith("version ="):
+                    self.assertEqual(line.split("=", 1)[1].strip().strip('"'), __version__)
+                    return
+        self.fail("version field not found in pyproject.toml")
+
 
 if __name__ == "__main__":
     unittest.main()
